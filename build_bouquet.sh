@@ -103,7 +103,7 @@ kernel_tree_cleanup() {
 	rm ${KDIR}/drivers/kernelsu/.git
 	rm -rf ${KDIR}/drivers/kernelsu
 	rm -f ${KDIR}/fs/susfs.c ${KDIR}/include/linux/susfs.h ${KDIR}/include/linux/susfs_def.h 2>/dev/null
-	git checkout -- fs/ drivers/ include/ kernel/ security/ mm/
+	git checkout -- block/ fs/ drivers/ include/ kernel/ security/ mm/ scripts/
 }
 
 if ${with_ksu}; then
@@ -124,7 +124,49 @@ if ${with_ksu}; then
 		cp ${SUSFS_REPO}/kernel_patches/fs/*            ${KDIR}/fs/
 		cp ${SUSFS_REPO}/kernel_patches/include/linux/* ${KDIR}/include/linux/
 
-		git apply ${SUSFS_REPO}/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch || exit 1
+		python3 - "${SUSFS_REPO}/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch" <<'PYEOF' | git apply --recount || exit 1
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    p = f.read()
+
+# 1. fs/namespace.c: MNT_UMOUNT backport in clone_mnt()
+p = p.replace(
+    "MNT_WRITE_HOLD|MNT_MARKED|MNT_INTERNAL)",
+    "MNT_WRITE_HOLD|MNT_MARKED|MNT_INTERNAL|MNT_UMOUNT)",
+    1,
+)
+
+# 2. fs/stat.c: error check after vfs_getattr() in vfs_statx()
+p = p.replace(
+    " \terror = vfs_getattr(&path, stat, request_mask, flags);\n"
+    "+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n",
+    " \terror = vfs_getattr(&path, stat, request_mask, flags);\n"
+    " \tif (error)\n"
+    " \t\tgoto out_path;\n"
+    "+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\n",
+    1,
+)
+
+# 3. scripts/kallsyms.c: sym_arr helpers sit before usage()
+p = p.replace(
+    " static unsigned char best_table[256][2];\n"
+    " static unsigned char best_table_len[256];\n"
+    " \n"
+    "+static int ksu_susfs_symbol_hide;\n"
+    " \n"
+    " static void usage(void)\n",
+    " \tarr->cap = 0;\n"
+    " }\n"
+    " \n"
+    "+static int ksu_susfs_symbol_hide;\n"
+    "+\n"
+    " static void usage(void)\n",
+    1,
+)
+
+sys.stdout.write(p)
+PYEOF
 		sed -e 's|a/kernel/|a/drivers/kernelsu/kernel/|g' \
 		    -e 's|b/kernel/|b/drivers/kernelsu/kernel/|g' \
 		    ${SUSFS_REPO}/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch | git apply || exit 1
